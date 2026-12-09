@@ -4677,6 +4677,63 @@
               (write-aux (quasiquote (!colophon (unquote directive))))))
           (if %loop-returned %loop-result (%loop))))))))
 
+(define (source-date-epoch)
+ (let ((e (getenv "SOURCE_DATE_EPOCH")))
+   (if (and e (> (string-length e) 0))
+       (let ((n 0) (i 0) (k (string-length e)))
+         (let* ((%loop-returned false)
+                (%loop-result 0)
+                (return
+                 (lambda %args
+                   (set! %loop-returned true)
+                   (set! %loop-result (and (pair? %args) (car %args))))))
+           (let %loop
+             ()
+             (when (>= i k) (return n))
+             (unless %loop-returned
+               (unless (char-numeric? (string-ref e i)) (return false)))
+             (unless %loop-returned
+               (set! n
+                (+ (* 10 n)
+                   (- (char->integer (string-ref e i)) *int-corresp-to-0*))))
+             (unless %loop-returned (set! i (+ i 1)))
+             (if %loop-returned %loop-result (%loop)))))
+       false)))
+
+(define (time-to-unix-time s) (if (= *epoch-year* 1900) (- s 2208988800) s))
+
+(define (decode-unix-time-utc s)
+ (let* ((days (quotient s 86400))
+        (secs (- s (* days 86400)))
+        (z (+ days 719468))
+        (era (quotient z 146097))
+        (doe (- z (* era 146097)))
+        (yoe
+         (quotient
+          (- (+ (- doe (quotient doe 1460)) (quotient doe 36524))
+             (quotient doe 146096))
+          365))
+        (doy (- doe (- (+ (* 365 yoe) (quotient yoe 4)) (quotient yoe 100))))
+        (mp (quotient (+ (* 5 doy) 2) 153))
+        (d (+ (- doy (quotient (+ (* 153 mp) 2) 5)) 1))
+        (mo (if (< mp 10) (+ mp 3) (- mp 9)))
+        (y (+ yoe (* era 400) (if (<= mo 2) 1 0))))
+   (list (modulo (quotient secs 60) 60) (quotient secs 3600) d mo y
+    (modulo (+ days 4) 7))))
+
+(define (unix-time-to-human-time-utc s)
+ (apply
+  (lambda (m h d mo y dow . %mvb-rest-arg)
+    (string-append (vector-ref *week-day-names* dow) ", "
+     (vector-ref *short-month-names* (sub1 mo)) " " (write-to-string d) ", "
+     (write-to-string y) ", "
+     (write-to-string
+      (let ((h (modulo h 12)))
+        (if (= h 0) 12 h)))
+     ":" (if (< m 10) "0" "") (write-to-string m) " " (if (<= 0 h 11) "a" "p")
+     "m UTC"))
+  (decode-unix-time-utc s)))
+
 (define (output-colophon)
  (let ((colophon-mentions-last-mod-time-p
         (or (not (tex2page-flag-boolean "\\TZPcolophondisabletimestamp"))
@@ -4696,7 +4753,12 @@
               (> *last-modification-time* 0))
        (tex2page-string *last-modified*)
        (emit ": ")
-       (emit (seconds-to-human-time *last-modification-time*))
+       (let ((sde (source-date-epoch)))
+         (emit
+          (if sde
+              (unix-time-to-human-time-utc
+               (min (time-to-unix-time *last-modification-time*) sde))
+              (seconds-to-human-time *last-modification-time*))))
        (emit "<br>"))
      (when colophon-mentions-tex2page-p
        (emit "<div class=\"rightline advertisement\">")
@@ -6553,14 +6615,21 @@
  (toss-back-string third) (toss-back-char *invisible-space*)
  (toss-back-string second))
 
+(define (set-time-counts m h d mo y)
+ (plain-count "\\time" (+ (* 60 h) m))
+ (plain-count "\\day" d)
+ (plain-count "\\month" mo)
+ (plain-count "\\year" y))
+
 (define (set-start-time)
- (apply
-  (lambda (s m h d mo y . %mvb-rest-arg)
-    (plain-count "\\time" (+ (* 60 h) m))
-    (plain-count "\\day" d)
-    (plain-count "\\month" mo)
-    (plain-count "\\year" y))
-  (decode-universal-time *start-time*)))
+ (let ((sde (source-date-epoch)))
+   (if sde
+       (apply
+        (lambda (m h d mo y . %mvb-rest-arg) (set-time-counts m h d mo y))
+        (decode-unix-time-utc sde))
+       (apply
+        (lambda (s m h d mo y . %mvb-rest-arg) (set-time-counts m h d mo y))
+        (decode-universal-time *start-time*)))))
 
 (define (initialize-globals) (tex-def-countdef "\\pageno" 0 0 true)
  (tex-def-count 10 21 true) (tex-def-count 11 9 true) (tex-def-count 14 9 true)

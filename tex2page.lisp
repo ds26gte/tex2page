@@ -4286,6 +4286,68 @@
       (write-to-string (abs tz))
       (if dst "+1" ""))))
 
+(defun source-date-epoch ()
+  ;SOURCE_DATE_EPOCH (https://reproducible-builds.org/specs/source-date-epoch/),
+  ;i.e., seconds since 1970-01-01 00:00 UTC; nil if unset or not a
+  ;nonnegative decimal integer.  Parsed by hand: read-from-string
+  ;would evaluate #. forms
+  (let ((e (retrieve-env "SOURCE_DATE_EPOCH")))
+    (if (and e (> (string-length e) 0))
+        (let ((n 0) (i 0) (k (string-length e)))
+          (loop
+            (when (>= i k) (return n))
+            (unless (digit-char-p (char e i)) (return nil))
+            (setq n (+ (* 10 n) (- (char-code (char e i)) *int-corresp-to-0*)))
+            (incf i)))
+        nil)))
+
+(defun time-to-unix-time (s)
+  ;converts a time counted from *epoch-year* to seconds since 1970
+  (if (= *epoch-year* 1900) (- s 2208988800) s))
+
+(defun decode-unix-time-utc (s)
+  ;returns minute, hour, day, month, year and day of week (0 = Sunday)
+  ;in UTC for s >= 0 seconds since 1970.  Uses only integer
+  ;arithmetic, so it behaves the same in every Lisp and Scheme
+  ;dialect, whatever their date libraries.  Days to civil date per
+  ;Howard Hinnant, https://howardhinnant.github.io/date_algorithms.html
+  (let* ((days (floor s 86400))
+         (secs (- s (* days 86400)))
+         (z (+ days 719468))
+         (era (floor z 146097))
+         (doe (- z (* era 146097)))
+         (yoe (floor (- (+ (- doe (floor doe 1460)) (floor doe 36524))
+                        (floor doe 146096))
+                     365))
+         (doy (- doe (- (+ (* 365 yoe) (floor yoe 4)) (floor yoe 100))))
+         (mp (floor (+ (* 5 doy) 2) 153))
+         (d (+ (- doy (floor (+ (* 153 mp) 2) 5)) 1))
+         (mo (if (< mp 10) (+ mp 3) (- mp 9)))
+         (y (+ yoe (* era 400) (if (<= mo 2) 1 0))))
+    (values (mod (floor secs 60) 60) (floor secs 3600) d mo y
+            (mod (+ days 4) 7))))
+
+(defun unix-time-to-human-time-utc (s)
+  (multiple-value-bind (m h d mo y dow) (decode-unix-time-utc s)
+    (string-append
+      (svref *week-day-names* dow)
+      ", "
+      (svref *short-month-names* (1- mo))
+      " "
+      (write-to-string d)
+      ", "
+      (write-to-string y)
+      ", "
+      (write-to-string
+        (let ((h (mod h 12)))
+          (if (= h 0) 12 h)))
+      ":"
+      (if (< m 10) "0" "")
+      (write-to-string m)
+      " "
+      (if (<= 0 h 11) "a" "p")
+      "m UTC")))
+
 (defun output-colophon ()
   (let ((colophon-mentions-last-mod-time-p
           (or (not (tex2page-flag-boolean "\\TZPcolophondisabletimestamp"))
@@ -4303,7 +4365,13 @@
                (> *last-modification-time* 0))
         (tex2page-string *last-modified*)
         (emit ": ")
-        (emit (seconds-to-human-time *last-modification-time*))
+        (let ((sde (source-date-epoch)))
+          ;for reproducible builds, report no later than SOURCE_DATE_EPOCH,
+          ;and in UTC
+          (emit (if sde
+                    (unix-time-to-human-time-utc
+                      (min (time-to-unix-time *last-modification-time*) sde))
+                    (seconds-to-human-time *last-modification-time*))))
         (emit "<br>"))
       (when colophon-mentions-tex2page-p
         (emit "<div class=\"rightline advertisement\">")
@@ -6165,15 +6233,24 @@
   (toss-back-char *invisible-space*)
   (toss-back-string second))
 
+(defun set-time-counts (m h d mo y)
+  (plain-count "\\time" (+ (* 60 h) m))
+  (plain-count "\\day" d)
+  (plain-count "\\month" mo)
+  (plain-count "\\year" y))
+
 (defun set-start-time ()
-  (multiple-value-bind (s m h d mo y)
-      (decode-universal-time *start-time*)
-      ;TeX uses local time zone so we don't worry about reporting what it is
-    (declare (ignore s))
-    (plain-count "\\time" (+ (* 60 h) m))
-    (plain-count "\\day" d)
-    (plain-count "\\month" mo)
-    (plain-count "\\year" y)))
+  (let ((sde (source-date-epoch)))
+    (if sde
+        ;for reproducible builds, take \today, \time, etc., from
+        ;SOURCE_DATE_EPOCH, in UTC
+        (multiple-value-bind (m h d mo y) (decode-unix-time-utc sde)
+          (set-time-counts m h d mo y))
+        (multiple-value-bind (s m h d mo y)
+            (decode-universal-time *start-time*)
+            ;TeX uses local time zone so we don't worry about reporting what it is
+          (declare (ignore s))
+          (set-time-counts m h d mo y)))))
 
 (defun initialize-globals ()
 
